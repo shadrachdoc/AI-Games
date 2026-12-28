@@ -1,0 +1,24 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #a9c4dc; }
+#view { display: block; width: 100vw; height: 100vh; }
+#hud {
+  position: fixed; top: 12px; left: 12px; padding: 10px 12px; width: 290px;
+  box-sizing: border-box; border-radius: 6px; background: rgb(12 18 24 / 72%);
+  color: #e8eef2; font: 12px/1.5 Consolas, ui-monospace, monospace;
+}
+#fps { font-size: 20px; font-weight: 700; }
+#stats { margin: 4px 0 8px; font: inherit; }
+#teleport { display: flex; gap: 6px; align-items: center; }
+#teleport input {
+  width: 70px; box-sizing: border-box; padding: 3px 4px; border: 1px solid #52626e;
+  border-radius: 3px; background: #0c1218; color: inherit; font: inherit;
+}
+#teleport button {
+  padding: 3px 8px; border: 0; border-radius: 3px; background: #e8a33d;
+  color: #1a1206; font: inherit; font-weight: 700; cursor: pointer;
+}
+#go { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+#places {
+  flex: 1; min-width: 0; padding: 3px 4px; border: 1px solid #52626e; border-radius: 3px;
+  background: #0c1218; color: inherit; font: inherit;
+}
+#help { margin-top: 8px; color: #a9b7c1; }

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GTA7</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">
+      <div id="fps">-- FPS</div>
+      <pre id="stats"></pre>
+      <form id="teleport">
+        <label>X <input name="x" type="number" step="any" value="0" /></label>
+        <label>Z <input name="z" type="number" step="any" value="0" /></label>
+        <button>Teleport</button>
+      </form>
+      <label id="go">Go to <select id="places"></select></label>
+      <div id="help">
+        Click the view to look around, Esc to release<br />
+        WASD move &middot; Space / C up and down<br />
+        Shift 5x faster &middot; wheel changes speed &middot; T teleport
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
