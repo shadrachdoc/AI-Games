@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { SEED } from '../config.ts';
 import { hash } from './noise.ts';
 import { LOT } from './terrain.ts';
+import { TILE, windowCell } from './windows.ts';
 
-type Draw = (g: CanvasRenderingContext2D, rnd: () => number) => void;
+export type Draw = (g: CanvasRenderingContext2D, rnd: () => number) => void;
 
-function texture(size: number, seed: number, anisotropy: number, draw: Draw): THREE.Texture {
+export function texture(size: number, seed: number, anisotropy: number, draw: Draw): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   let n = 0;
@@ -20,7 +21,7 @@ function texture(size: number, seed: number, anisotropy: number, draw: Draw): TH
 const drawStreet: Draw = (g, rnd) => {
   const s = g.canvas.width / LOT;
   g.scale(s, s);
-  g.fillStyle = '#3b3d40';
+  g.fillStyle = '#505254';
   g.fillRect(0, 0, LOT, LOT);
   for (let i = 0; i < 9_000; i++) {
     g.fillStyle = rnd() < 0.5 ? 'rgb(255 255 255 / 4%)' : 'rgb(0 0 0 / 7%)';
@@ -45,7 +46,7 @@ const drawStreet: Draw = (g, rnd) => {
   }
 };
 
-const drawMasonry: Draw = (g, rnd) => {
+const drawMasonry: Draw = (g) => {
   g.fillStyle = '#f2f0ec';
   g.fillRect(0, 0, 512, 512);
   for (let y = 0; y < 512; y += 64) {
@@ -54,8 +55,8 @@ const drawMasonry: Draw = (g, rnd) => {
     for (let x = 0; x < 512; x += 64) {
       g.fillStyle = '#c9c6c0';
       g.fillRect(x + 13, y + 11, 38, 43);
-      const lit = rnd() < 0.08;
-      const v = 45 + rnd() * 45;
+      const { lit, bright } = windowCell(x / 64, TILE - 1 - y / 64);
+      const v = 45 + bright * 45;
       g.fillStyle = lit ? '#e6cf96' : `rgb(${v * 0.75} ${v} ${v * 1.25})`;
       g.fillRect(x + 16, y + 14, 32, 37);
       g.fillStyle = '#b9b7b2';
@@ -78,11 +79,29 @@ const drawGlass: Draw = (g, rnd) => {
   }
 };
 
+/** How rough each part of a wall is: panes of glass mirror the sky, the rest does not. */
+const roughness = (wall: number, pane: number, [px, py, pw, ph]: number[]): Draw => (g, rnd) => {
+  const grey = (v: number) => `rgb(0 ${Math.round(v * 255)} 0)`;
+  g.fillStyle = grey(wall);
+  g.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 64) {
+    for (let x = 0; x < 512; x += 64) {
+      g.fillStyle = grey(pane + rnd() * 0.08);
+      g.fillRect(x + px, y + py, pw, ph);
+    }
+  }
+};
+
 /** Street, masonry and glass, matching the order of CityData.counts. */
-export function createCityMaterials(anisotropy: number): THREE.Material[] {
+export function createCityMaterials(anisotropy: number, envMap: THREE.Texture): THREE.Material[] {
+  const wall = (seed: number, draw: Draw, rough: Draw) => {
+    const roughnessMap = texture(512, seed + 10, anisotropy, rough);
+    roughnessMap.colorSpace = THREE.NoColorSpace;
+    return new THREE.MeshStandardMaterial({ map: texture(512, seed, anisotropy, draw), roughnessMap, vertexColors: true, envMap });
+  };
   return [
-    texture(2048, 1, anisotropy, drawStreet),
-    texture(512, 2, anisotropy, drawMasonry),
-    texture(512, 3, anisotropy, drawGlass),
-  ].map((map) => new THREE.MeshLambertMaterial({ map, vertexColors: true }));
+    new THREE.MeshLambertMaterial({ map: texture(2048, 1, anisotropy, drawStreet), vertexColors: true }),
+    wall(2, drawMasonry, roughness(0.92, 0.1, [16, 14, 32, 37])),
+    wall(3, drawGlass, roughness(0.35, 0.05, [3, 5, 58, 45])),
+  ];
 }

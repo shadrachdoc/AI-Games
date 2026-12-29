@@ -97,8 +97,11 @@ export function relax<T>(net: Net<T>, rounds: number, fixed: Map<number, P2>, li
   return pos;
 }
 
-/** Road or track height at every node, never steeper than `grade`: halfway between all-cutting and all-filling. */
-export function profile<T>(net: Net<T>, pos: Map<number, P2>, ground: (p: P2) => number, grade: number): Map<number, number> {
+/**
+ * Road or track height at every node, never steeper than `grade`. It balances cutting and filling, but
+ * stands at most `rise` metres above the ground: past that it tunnels rather than using a taller viaduct.
+ */
+export function profile<T>(net: Net<T>, pos: Map<number, P2>, ground: (p: P2) => number, grade: number, rise: number): Map<number, number> {
   const hi = new Map<number, number>(), lo = new Map<number, number>();
   for (const [n, p] of pos) { const y = Math.max(4, ground(p)); hi.set(n, y); lo.set(n, y); }
   for (const [map, sign] of [[hi, 1], [lo, -1]] as const) {
@@ -114,7 +117,7 @@ export function profile<T>(net: Net<T>, pos: Map<number, P2>, ground: (p: P2) =>
       }
     }
   }
-  return new Map([...hi].map(([n, y]) => [n, (y + lo.get(n)!) / 2]));
+  return new Map([...hi].map(([n, y]) => [n, Math.min((y + lo.get(n)!) / 2, lo.get(n)! + rise)]));
 }
 
 export function structures(points: P3[], ground: (p: P2) => number): Structure[] {

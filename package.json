@@ -6,17 +6,21 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "host": "vite build && node --no-warnings server/host.ts",
     "preview": "vite preview",
     "typecheck": "tsc",
     "map": "node --no-warnings tools/map/build.ts",
     "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
-    "three": "^0.188.0"
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.188.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/three": "^0.188.0",
+    "@types/ws": "^8.18.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

@@ -1,8 +1,8 @@
 import { HALF_MAP, SEED } from '../config.ts';
-import type { Airport, City, P2, River, WorldMap } from '../map/types.ts';
+import type { Airport, City, Crossing, Junction, P2, Railway, River, Road, Station, WorldMap } from '../map/types.ts';
 import { noise } from './noise.ts';
 
-/** The parts of the map plan that shape the ground. Sent to every worker. */
+/** The parts of the map plan needed to build the world. Sent to every worker. */
 export interface LandPlan {
   nodes: number;
   spacing: number;
@@ -11,6 +11,11 @@ export interface LandPlan {
   airports: Airport[];
   lakes: { level: number; outline: P2[] }[];
   rivers: Pick<River, 'id' | 'points' | 'widths' | 'joins'>[];
+  roads: (Pick<Road, 'id' | 'class' | 'from' | 'to' | 'points' | 'medianM' | 'shoulderM'> & { lanes: number; laneWidth: number })[];
+  railways: Pick<Railway, 'id' | 'from' | 'to' | 'points'>[];
+  junctions: Pick<Junction, 'id' | 'kind' | 'at' | 'roads'>[];
+  stations: Station[];
+  crossings: Crossing[];
 }
 
 export function landPlan(map: WorldMap, elevation: ArrayBuffer): LandPlan {
@@ -22,6 +27,14 @@ export function landPlan(map: WorldMap, elevation: ArrayBuffer): LandPlan {
     airports: map.airports,
     lakes: map.lakes.map(({ level, outline }) => ({ level, outline })),
     rivers: map.rivers.map(({ id, points, widths, joins }) => ({ id, points, widths, joins })),
+    roads: map.roads.map((r) => ({
+      id: r.id, class: r.class, from: r.from, to: r.to, points: r.points, medianM: r.medianM, shoulderM: r.shoulderM,
+      lanes: r.lanes.length / 2, laneWidth: r.lanes[0].width,
+    })),
+    railways: map.railways.map(({ id, from, to, points }) => ({ id, from, to, points })),
+    junctions: map.junctions.map(({ id, kind, at, roads }) => ({ id, kind, at, roads })),
+    stations: map.stations,
+    crossings: map.crossings,
   };
 }
 
@@ -120,7 +133,7 @@ function lerpGrid(grid: Float32Array, x: number, z: number): number {
   return top + (low - top) * v;
 }
 
-const cubic = (a: number, b: number, c: number, d: number, t: number) =>
+export const cubic = (a: number, b: number, c: number, d: number, t: number) =>
   b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
 
 /** 0 beside lakes, 1 away from them. */

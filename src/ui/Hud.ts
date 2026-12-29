@@ -1,6 +1,8 @@
 import type * as THREE from 'three';
 import type { FloatingOrigin } from '../engine/FloatingOrigin.ts';
+import { CARS } from '../cars/models.ts';
 import type { FlyCamera } from '../engine/FlyCamera.ts';
+import type { Physics } from '../physics/Physics.ts';
 import type { TileStreamer } from '../world/TileStreamer.ts';
 import type { Place } from './places.ts';
 
@@ -54,6 +56,8 @@ export class Hud {
     origin: FloatingOrigin,
     tiles: TileStreamer,
     renderer: THREE.WebGLRenderer,
+    physics: Physics,
+    road: { ref: string; kmh: number } | null,
   ): void {
     this.frames++;
     this.worst = Math.max(this.worst, frameMs);
@@ -61,10 +65,12 @@ export class Hud {
     if (elapsed < REFRESH_MS) return;
 
     this.fps.textContent = `${Math.round((this.frames * 1000) / elapsed)} FPS`;
+    const car = physics.car?.driven ? physics.car : null;
     this.stats.textContent = [
+      ...(car ? [CARS[car.model].name, `${num(Math.abs(car.speed) * 3.6)} km/h  ${road ? `${road.ref}, limit ${road.kmh}` : ''}`] : []),
       `slowest frame ${num(this.worst, 1)} ms`,
       `x ${num(fly.world.x, 1)}  z ${num(fly.world.z, 1)}`,
-      `height ${num(fly.world.y, 1)} m  speed ${num(fly.speed)} m/s`,
+      `height ${num(fly.world.y, 1)} m  ${car ? 'driving' : physics.walking ? (physics.waiting ? 'landing' : 'on foot') : `speed ${num(fly.speed)} m/s`}`,
       `origin ${num(origin.x)}, ${num(origin.z)}`,
       `tiles ${tiles.shown.size} shown, ${tiles.pending} loading`,
       `triangles ${num(renderer.info.render.triangles)}`,

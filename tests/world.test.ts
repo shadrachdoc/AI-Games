@@ -5,11 +5,13 @@ import { test } from 'node:test';
 import { BLOCK_SEGMENTS, BLOCK_SIZE, HALF_MAP } from '../src/config.ts';
 import type { WorldMap } from '../src/map/types.ts';
 import { buildTile, type TileData } from '../src/world/buildTile.ts';
-import { landPlan, riversNear, usePlan } from '../src/world/plan.ts';
-import { heightAt, waterAt } from '../src/world/terrain.ts';
+import { waterAt } from '../src/world/land.ts';
+import { landPlan, riversNear } from '../src/world/plan.ts';
+import { heightAt } from '../src/world/terrain.ts';
+import { useWorld } from '../src/world/world.ts';
 
 const map: WorldMap = JSON.parse(readFileSync('map/map.json', 'utf8'));
-usePlan(landPlan(map, new Uint8Array(readFileSync('map/elevation.bin')).buffer));
+useWorld(landPlan(map, new Uint8Array(readFileSync('map/elevation.bin')).buffer));
 
 const N = BLOCK_SEGMENTS + 1;
 const blockOf = (p: readonly number[]) => [Math.floor(p[0] / BLOCK_SIZE), Math.floor(p[1] / BLOCK_SIZE)] as const;
@@ -19,9 +21,10 @@ const peak = blockOf(map.mountains[0].peak.at);
 const lake = blockOf(map.lakes[0].outline[0]);
 const sites = { verrick, river, peak, lake, coast: blockOf(map.coastline[0][40]) };
 
+// Covers everything drawn; the boxes used only by physics are tested in physics.test.ts.
 const digest = (t: TileData) => {
   const sum = createHash('sha256');
-  for (const part of [t, t.city, t.water]) if (part) for (const v of Object.values(part)) if (ArrayBuffer.isView(v)) sum.update(v as Uint8Array);
+  for (const part of [t, t.city, t.roads, t.water]) if (part) for (const [k, v] of Object.entries(part)) if (k !== 'boxes' && ArrayBuffer.isView(v)) sum.update(v as Uint8Array);
   return sum.digest('hex');
 };
 
@@ -40,7 +43,7 @@ test('a tile knows its full height, so nothing in it is wrongly skipped as off-s
     for (const level of [0, 1, 4]) {
       const t = buildTile(level, x >> level, z >> level);
       if (t.water) lakes++;
-      for (const part of [t, t.water, t.city]) {
+      for (const part of [t, t.water, t.city, t.roads]) {
         for (let i = 1; part && i < part.positions.length; i += 3) {
           assert.ok(part.positions[i] >= t.minY - 0.01 && part.positions[i] <= t.maxY + 0.01, `${level}/${x}/${z}`);
         }
@@ -160,5 +163,5 @@ test('every city has streets and buildings, all on level ground inside their own
 test('the world has not changed', () => {
   // Fails when generation changes at all. If that was intended, update the value.
   const all = Object.values(sites).map(([x, z]) => digest(buildTile(0, x, z)) + digest(buildTile(3, x >> 3, z >> 3))).join();
-  assert.equal(createHash('sha256').update(all).digest('hex').slice(0, 16), '0484b115d2752ec6');
+  assert.equal(createHash('sha256').update(all).digest('hex').slice(0, 16), '5b71842270b80417');
 });

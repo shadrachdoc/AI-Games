@@ -9,8 +9,11 @@
   </head>
   <body>
     <canvas id="view"></canvas>
+    <div id="tags"></div>
     <div id="hud">
       <div id="fps">-- FPS</div>
+      <canvas id="minimap" title="Click to open the map"></canvas>
+      <p id="guide" role="status"></p>
       <pre id="stats"></pre>
       <form id="teleport">
         <label>X <input name="x" type="number" step="any" value="0" /></label>
@@ -18,11 +21,97 @@
         <button>Teleport</button>
       </form>
       <label id="go">Go to <select id="places"></select></label>
-      <div id="help">
-        Click the view to look around, Esc to release<br />
-        WASD move &middot; Space / C up and down<br />
-        Shift 5x faster &middot; wheel changes speed &middot; T teleport
+      <button type="button" id="keys-open">All keys: press H</button>
+    </div>
+    <div id="players" hidden>
+      <h2>Players</h2>
+      <ul id="people"></ul>
+      <p id="link" role="status" hidden></p>
+    </div>
+    <div id="map" hidden>
+      <canvas id="bigmap"></canvas>
+      <div id="map-side">
+        <h2>Where to?</h2>
+        <div id="map-cities"></div>
+        <p>Click a city, or any place on the map. Drag to move, turn the wheel to zoom.</p>
+        <p id="map-note" role="status"></p>
+        <button type="button" id="map-clear">Clear route</button>
+        <button type="button" id="map-close">Close (N)</button>
       </div>
+    </div>
+    <div id="keys" hidden>
+      <h2>Keys</h2>
+      <div class="columns">
+        <section>
+          <h3>Driving</h3>
+          <dl>
+            <dt>W</dt><dd>Accelerate</dd>
+            <dt>S</dt><dd>Brake, then reverse</dd>
+            <dt>A / D</dt><dd>Steer (arrow keys work too)</dd>
+            <dt>Space</dt><dd>Handbrake: hold it with A or D to drift</dd>
+            <dt>E</dt><dd>Get out</dd>
+            <dt>R</dt><dd>Back to the road, repaired</dd>
+            <dt>V</dt><dd>Next car model</dd>
+          </dl>
+        </section>
+        <section>
+          <h3>On foot</h3>
+          <dl>
+            <dt>W A S D</dt><dd>Walk</dd>
+            <dt>Shift</dt><dd>Run</dd>
+            <dt>Space</dt><dd>Jump</dd>
+            <dt>E</dt><dd>Get into the nearest car or truck</dd>
+            <dt>R</dt><dd>Bring your own car</dd>
+            <dt>B</dt><dd>Throw a crate</dd>
+          </dl>
+        </section>
+        <section>
+          <h3>Flying</h3>
+          <dl>
+            <dt>F</dt><dd>Walk or fly</dd>
+            <dt>Space / C</dt><dd>Up and down</dd>
+            <dt>Shift</dt><dd>5 times faster</dd>
+            <dt>Wheel</dt><dd>Change speed</dd>
+          </dl>
+        </section>
+        <section>
+          <h3>Everything else</h3>
+          <dl>
+            <dt>N</dt><dd>Map: click a city to be guided there</dd>
+            <dt>H</dt><dd>Show or hide these keys</dd>
+            <dt>K</dt><dd>Record, and again to make the film</dd>
+            <dt>M</dt><dd>Sound on or off</dd>
+            <dt>T</dt><dd>Teleport to coordinates</dd>
+            <dt>Mouse</dt><dd>Click the view to look around</dd>
+            <dt>Esc</dt><dd>Release the mouse, close the map</dd>
+          </dl>
+        </section>
+      </div>
+    </div>
+    <p id="police" role="status" hidden></p>
+    <p id="hint" role="status"></p>
+    <div id="banner" role="alert" hidden>
+      <strong id="banner-word"></strong>
+      <span id="banner-line"></span>
+    </div>
+    <div id="film" hidden>
+      <div class="row">
+        <button type="button" id="film-record">Record</button>
+        <button type="button" id="film-cancel" hidden>Cancel</button>
+      </div>
+      <p id="film-note" role="status"></p>
+    </div>
+    <div id="join">
+      <form id="join-form">
+        <h1>GTA7</h1>
+        <label class="field">Your name <input name="name" autocomplete="nickname" placeholder="Shown above your car" required /></label>
+        <fieldset>
+          <legend>Your car</legend>
+          <div id="join-cars"></div>
+        </fieldset>
+        <button>Play</button>
+        <p id="join-note" role="alert"></p>
+      </form>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

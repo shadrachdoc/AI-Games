@@ -84,7 +84,7 @@ test('roads do not run along the railway', () => {
 });
 
 test('routes stay on land, keep off runways and are not too steep', () => {
-  const limit = { motorway: 0.046, primary: 0.081, secondary: 0.081, city: 0.081 };
+  const limit = { motorway: 0.061, primary: 0.091, secondary: 0.091, city: 0.091 };
   const check = (id: string, points: P3[], max: number) => {
     points.forEach((p, i) => {
       assert.ok(onLand(p), `${id} in the sea at ${p}`);
@@ -96,5 +96,5 @@ test('routes stay on land, keep off runways and are not too steep', () => {
     });
   };
   for (const r of map.roads) check(r.id, r.points, limit[r.class]);
-  for (const r of map.railways) check(r.id, r.points, 0.021);
+  for (const r of map.railways) check(r.id, r.points, 0.036);
 });

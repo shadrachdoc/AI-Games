@@ -1,22 +1,26 @@
 import * as THREE from 'three';
 import { BLOCK_SEGMENTS, FAR_SEGMENTS, SPLIT_DISTANCE, TOP_LEVEL } from '../config.ts';
 import type { FloatingOrigin } from '../engine/FloatingOrigin.ts';
-import type { CityData } from './buildCity.ts';
 import { buildTileIndex, segmentsOf, type TileData, tileSize } from './buildTile.ts';
 import { createCityMaterials } from './cityMaterials.ts';
+import type { MeshData } from './meshBuilder.ts';
 import type { LandPlan } from './plan.ts';
+import { createRoadMaterials } from './roadMaterials.ts';
 import { createTerrainMaterial } from './terrainMaterial.ts';
 import type { TileRequest } from './tile.worker.ts';
 
-/** Milliseconds per frame spent turning finished tiles into meshes. */
-const ADD_BUDGET_MS = 3;
+/** Share of the time spent turning finished tiles into meshes, and the most per frame in milliseconds. */
+const ADD_SHARE = 0.18;
+const ADD_MOST_MS = 9;
 /** Two jobs per worker: the next is already waiting when one finishes. */
 const JOBS_PER_WORKER = 2;
 const RESELECT_DISTANCE = 20;
+/** Tiles up to this level (2 km wide) cast and receive shadows. */
+const SHADOW_LEVEL = 3;
 
 interface Slot { worker: Worker; jobs: number }
 interface Job { key: string; level: number; ix: number; iz: number; priority: number }
-interface Tile { mesh: THREE.Mesh; level: number; ix: number; iz: number }
+interface Tile { mesh: THREE.Mesh; level: number; ix: number; iz: number; data: TileData | null }
 
 const keyOf = (level: number, ix: number, iz: number) => `${level}/${ix}/${iz}`;
 
@@ -34,6 +38,7 @@ export class TileStreamer {
   private readonly origin: FloatingOrigin;
   private readonly ground = createTerrainMaterial();
   private readonly cityMaterials: THREE.Material[];
+  private readonly roadMaterials: THREE.Material[];
   private readonly water: THREE.Material;
   private readonly indices = new Map([BLOCK_SEGMENTS, FAR_SEGMENTS].map((s) => [s, new THREE.BufferAttribute(buildTileIndex(s), 1)]));
   private readonly slots: Slot[] = [];
@@ -44,11 +49,13 @@ export class TileStreamer {
   private split = new Set<string>();
   private at = new THREE.Vector3(Infinity, 0, 0);
   private stale = false;
+  private last = 0;
 
-  constructor(plan: LandPlan, origin: FloatingOrigin, water: THREE.Material, anisotropy: number) {
+  constructor(plan: LandPlan, origin: FloatingOrigin, water: THREE.Material, reflections: THREE.Texture, anisotropy: number) {
     this.origin = origin;
     this.water = water;
-    this.cityMaterials = createCityMaterials(anisotropy);
+    this.cityMaterials = createCityMaterials(anisotropy, reflections);
+    this.roadMaterials = createRoadMaterials(anisotropy);
     const count = Math.min(6, Math.max(2, (navigator.hardwareConcurrency || 4) - 1));
     for (let i = 0; i < count; i++) {
       const worker = new Worker(new URL('./tile.worker.ts', import.meta.url), { type: 'module' });
@@ -67,6 +74,12 @@ export class TileStreamer {
     });
   }
 
+  /** The finest tile for a block, if it is loaded. Physics is built from it. */
+  readonly block = (ix: number, iz: number): TileData | undefined => this.tiles.get(keyOf(0, ix, iz))?.data ?? undefined;
+
+  /** The finest tiles being shown. */
+  readonly blocks = (): TileData[] => [...this.tiles.values()].flatMap((t) => (t.data && t.mesh.visible ? [t.data] : []));
+
   get pending(): number {
     return this.queue.length + this.inFlight.size;
   }
@@ -74,7 +87,9 @@ export class TileStreamer {
   /** `y` is the camera's height above the ground. */
   update(x: number, y: number, z: number): void {
     const start = performance.now();
-    while (this.arrived.length > 0 && performance.now() - start < ADD_BUDGET_MS) {
+    const budget = Math.min(ADD_MOST_MS, (start - this.last) * ADD_SHARE);
+    this.last = start;
+    while (this.arrived.length > 0 && performance.now() - start < budget) {
       const data = this.arrived.shift()!;
       const key = keyOf(data.level, data.ix, data.iz);
       this.inFlight.delete(key);
@@ -147,7 +162,7 @@ export class TileStreamer {
       const on = show.has(key);
       if (tile.mesh.visible !== on) {
         tile.mesh.visible = on;
-        if (tile.level <= 1) near = true;
+        if (tile.level <= SHADOW_LEVEL) near = true;
       }
       if (!on && !this.needed.has(key)) this.remove(key, tile);
     }
@@ -178,18 +193,19 @@ export class TileStreamer {
       Math.hypot(size / 2, size / 2, (data.maxY - data.minY) / 2),
     );
     const geometry = new THREE.BufferGeometry();
-    geometry.setIndex(this.indices.get(segmentsOf(data.level))!);
+    geometry.setIndex(data.index ? new THREE.BufferAttribute(data.index, 1) : this.indices.get(segmentsOf(data.level))!);
     geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 4, true));
     geometry.boundingSphere = sphere;
     const mesh = new THREE.Mesh(geometry, this.ground);
     mesh.matrixAutoUpdate = false;
-    mesh.receiveShadow = data.level <= 1;
-    mesh.castShadow = data.level <= 1;
+    mesh.receiveShadow = true;
+    mesh.castShadow = data.level <= SHADOW_LEVEL;
     mesh.visible = false;
 
-    if (data.city) mesh.add(this.child(cityGeometry(data.city), this.cityMaterials, sphere, data.level <= 1));
+    if (data.city) mesh.add(this.child(meshGeometry(data.city), this.cityMaterials, sphere, data.level <= SHADOW_LEVEL));
+    if (data.roads) mesh.add(this.child(meshGeometry(data.roads), this.roadMaterials, sphere, data.level <= SHADOW_LEVEL));
     if (data.water) {
       const water = new THREE.BufferGeometry();
       water.setIndex(new THREE.BufferAttribute(data.water.index, 1));
@@ -199,7 +215,7 @@ export class TileStreamer {
       water.setAttribute('normal', new THREE.BufferAttribute(up, 3, true));
       mesh.add(this.child(water, this.water, sphere, false));
     }
-    const tile = { mesh, level: data.level, ix: data.ix, iz: data.iz };
+    const tile = { mesh, level: data.level, ix: data.ix, iz: data.iz, data: data.level === 0 ? data : null };
     this.place(tile);
     this.tiles.set(key, tile);
     this.group.add(mesh);
@@ -210,15 +226,15 @@ export class TileStreamer {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.matrixAutoUpdate = false;
     mesh.castShadow = shadows;
-    mesh.receiveShadow = shadows;
+    mesh.receiveShadow = true;
     return mesh;
   }
 
   private remove(key: string, { mesh }: Tile): void {
     this.group.remove(mesh);
     for (const child of mesh.children) (child as THREE.Mesh).geometry.dispose();
-    // The index is shared by all tiles: detach it so dispose() leaves it on the GPU.
-    mesh.geometry.setIndex(null);
+    // Most tiles share an index: detach it so dispose() leaves it on the GPU.
+    if ([...this.indices.values()].includes(mesh.geometry.index as THREE.BufferAttribute)) mesh.geometry.setIndex(null);
     mesh.geometry.dispose();
     this.tiles.delete(key);
   }
@@ -231,15 +247,15 @@ export class TileStreamer {
   }
 }
 
-function cityGeometry(city: CityData): THREE.BufferGeometry {
+function meshGeometry(data: MeshData): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
-  geometry.setIndex(new THREE.BufferAttribute(city.index, 1));
-  geometry.setAttribute('position', new THREE.BufferAttribute(city.positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(city.normals, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(city.uvs, 2));
-  geometry.setAttribute('color', new THREE.BufferAttribute(city.colors, 4, true));
+  geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+  geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+  geometry.setAttribute('color', new THREE.BufferAttribute(data.colors, 4, true));
   let start = 0;
-  city.counts.forEach((count, i) => {
+  data.counts.forEach((count, i) => {
     if (count > 0) geometry.addGroup(start, count, i);
     start += count;
   });

@@ -1,20 +1,11 @@
 import { BLOCK_SIZE, SEED } from '../config.ts';
+import { linesNear } from './lines.ts';
+import { MeshBuilder, type MeshData, type Rgb, type V3 } from './meshBuilder.ts';
 import { hash } from './noise.ts';
 import { LOT, type Lot, lotAt } from './terrain.ts';
+import { type Building, Dresser, isDetailed, type Sapling, type StreetData } from '../street/dress.ts';
+import { BAY, FLOOR, TILE } from './windows.ts';
 
-export interface CityData {
-  positions: Float32Array<ArrayBuffer>;
-  normals: Float32Array<ArrayBuffer>;
-  uvs: Float32Array<ArrayBuffer>;
-  colors: Uint8Array<ArrayBuffer>;
-  index: Uint32Array<ArrayBuffer>;
-  /** Index counts for street, masonry and glass, in that order. */
-  counts: [number, number, number];
-  maxY: number;
-}
-
-type Rgb = readonly [number, number, number];
-type V3 = readonly [number, number, number];
 const STREET = 0;
 const MASONRY = 1;
 const GLASS = 2;
@@ -22,9 +13,6 @@ const GLASS = 2;
 /** Lot edge to building line: half a road (9 m) plus pavement (4 m). */
 const SETBACK = 13;
 const INNER = LOT - SETBACK * 2;
-const FLOOR = 3.6;
-const BAY = 3.5;
-const TILE = 8; // windows per texture repeat, each way
 const PLAIN = 1 / 256; // a spot of bare wall in the window textures
 
 const WALLS: Rgb[] = [
@@ -32,14 +20,8 @@ const WALLS: Rgb[] = [
   [0.5, 0.32, 0.2], [0.68, 0.64, 0.6], [0.36, 0.4, 0.42], [0.58, 0.42, 0.33],
 ];
 const GLAZING: Rgb[] = [[0.5, 0.68, 0.8], [0.4, 0.58, 0.62], [0.72, 0.74, 0.76], [0.36, 0.44, 0.56]];
-const CARS: Rgb[] = [
-  [0.7, 0.7, 0.7], [0.03, 0.03, 0.035], [0.45, 0.03, 0.02], [0.04, 0.1, 0.35], [0.75, 0.5, 0.03], [0.25, 0.26, 0.28],
-];
 const ROOF: Rgb = [0.24, 0.23, 0.22];
-const LAWN: Rgb = [0.1, 0.2, 0.05];
-const TRUNK: Rgb = [0.1, 0.065, 0.04];
-const CAR_GLASS: Rgb = [0.03, 0.04, 0.05];
-const HEX = [[1, 0], [0.5, 0.866], [-0.5, 0.866], [-1, 0], [-0.5, -0.866], [0.5, -0.866]];
+export const LAWN: Rgb = [0.165, 0.23, 0.036];
 
 /** How each city is built: tower height, and the share of towers that are glass. */
 const STYLE: Record<string, { tall: number; glass: number }> = {
@@ -52,42 +34,20 @@ const STYLE: Record<string, { tall: number; glass: number }> = {
 /** Full detail, buildings only, or one box per lot away from downtown. */
 type Detail = 'full' | 'buildings' | 'massing';
 
-class Builder {
-  count = 0;
-  maxY = -Infinity;
-  pos = new Float32Array(3 * 4_096);
-  nor = new Float32Array(3 * 4_096);
-  uv = new Float32Array(2 * 4_096);
-  col = new Uint8Array(4 * 4_096);
-  readonly index: [number[], number[], number[]] = [[], [], []];
+class Builder extends MeshBuilder {
+  /** Every box as x0, y0, z0, x1, y1, z1, for physics. */
+  readonly boxes: number[] = [];
+  /** Parked cars, as described in TileData. */
+  readonly cars: number[] = [];
+  /** Detailed pieces, drawn as copies. */
+  readonly dresser = new Dresser();
 
-  vertex(p: V3, n: V3, u: number, v: number, c: Rgb, shade = 1): number {
-    const i = this.count++;
-    if (i * 3 === this.pos.length) this.grow();
-    for (let k = 0; k < 3; k++) {
-      this.pos[i * 3 + k] = p[k];
-      this.nor[i * 3 + k] = n[k];
-      this.col[i * 4 + k] = Math.round(Math.min(1, c[k] * shade) * 255);
-    }
-    this.col[i * 4 + 3] = 255;
-    this.uv[i * 2] = u;
-    this.uv[i * 2 + 1] = v;
-    if (p[1] > this.maxY) this.maxY = p[1];
-    return i;
-  }
-
-  private grow(): void {
-    const bigger = <T extends Float32Array | Uint8Array>(old: T, fresh: T): T => {
-      fresh.set(old);
-      return fresh;
-    };
-    this.pos = bigger(this.pos, new Float32Array(this.pos.length * 2));
-    this.nor = bigger(this.nor, new Float32Array(this.nor.length * 2));
-    this.uv = bigger(this.uv, new Float32Array(this.uv.length * 2));
-    this.col = bigger(this.col, new Uint8Array(this.col.length * 2));
+  constructor() {
+    super(3);
   }
 
   box(x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, c: Rgb, windows = -1, top = c, offset = 0): void {
+    this.boxes.push(x0, y0, z0, x1, y1, z1);
     const sides: [number, number, number, number, V3][] = [
       [x0, z1, x1, z1, [0, 0, 1]],
       [x1, z0, x0, z0, [0, 0, -1]],
@@ -118,6 +78,7 @@ class Builder {
   }
 
   street(x: number, z: number, y: number): void {
+    this.boxes.push(x, y - 1, z, x + LOT, y, z + LOT);
     const white: Rgb = [1, 1, 1];
     const up: V3 = [0, 1, 0];
     const a = this.vertex([x, y, z + LOT], up, 0, 0, white);
@@ -126,31 +87,23 @@ class Builder {
     this.vertex([x, y, z], up, 0, 1, white);
     this.index[STREET].push(a, a + 1, a + 2, a, a + 2, a + 3);
   }
-
-  tree(x: number, z: number, y: number, size: number, tint: number): void {
-    this.box(x - 0.15, z - 0.15, x + 0.15, z + 0.15, y, y + size * 0.45, TRUNK);
-    const green: Rgb = [0.05 + tint * 0.05, 0.13 + tint * 0.06, 0.03];
-    const list = this.index[MASONRY];
-    const r = size * 0.32;
-    const bottom = this.vertex([x, y + size * 0.3, z], [0, -1, 0], PLAIN, PLAIN, green, 0.6);
-    const ring = this.count;
-    for (const [hx, hz] of HEX) {
-      this.vertex([x + hx * r, y + size * 0.48, z + hz * r], [hx * 0.95, -0.2, hz * 0.95], PLAIN, PLAIN, green, 0.8);
-      this.vertex([x + hx * r * 0.8, y + size * 0.8, z + hz * r * 0.8], [hx * 0.8, 0.6, hz * 0.8], PLAIN, PLAIN, green);
-    }
-    const top = this.vertex([x, y + size, z], [0, 1, 0], PLAIN, PLAIN, green, 1.15);
-    for (let i = 0; i < 6; i++) {
-      const a = ring + i * 2;
-      const b = ring + ((i + 1) % 6) * 2;
-      list.push(bottom, a, b, a, a + 1, b, b, a + 1, b + 1, a + 1, top, b + 1);
-    }
-  }
 }
 
 function buildLot(b: Builder, x: number, z: number, gx: number, gz: number, { city, core }: Lot, detail: Detail): void {
   const y = city.level;
   const style = STYLE[city.id];
   const props = detail === 'full';
+  // Through roads and railways cross the city on their own line: keep buildings, trees and cars off them.
+  const wx = gx * LOT;
+  const wz = gz * LOT;
+  const through = (px: number, pz: number) => linesNear(px, pz, false).filter((l) => l.line.kind !== 'c2');
+  const crossed = through(wx + LOT / 2, wz + LOT / 2).length > 0;
+  const clear = (x0: number, z0: number, x1: number, z1: number) => {
+    if (!crossed) return true;
+    const r = Math.sqrt((x1 - x0) ** 2 + (z1 - z0) ** 2) / 2;
+    return !through(wx - x + (x0 + x1) / 2, wz - z + (z0 + z1) / 2).some((l) => l.dist < l.line.half + 1 + r);
+  };
+  if (crossed && detail === 'massing') detail = 'buildings';
   let n = 0;
   const rnd = () => hash(gx, gz, SEED + 200 + n++) / 2 ** 32;
   const pick = <T>(list: T[]) => list[Math.floor(rnd() * list.length)];
@@ -158,6 +111,18 @@ function buildLot(b: Builder, x: number, z: number, gx: number, gz: number, { ci
   let m = 0;
   const prop = () => hash(gx, gz, SEED + 5_000 + m++) / 2 ** 32;
   b.street(x, z, y);
+  // Trees are drawn as copies; only their trunks are left here, for physics.
+  const detailed = props && isDetailed(gx, gz);
+  const saplings: Sapling[] = [];
+  const buildings: Building[] = [];
+  const tree = (tx: number, tz: number, ty: number, tall: number, tint: number) => {
+    saplings.push({ x: tx, y: ty, z: tz, size: tall, tint });
+    b.boxes.push(tx - 0.15, ty, tz - 0.15, tx + 0.15, ty + tall * 0.45, tz + 0.15);
+  };
+  const dress = () => {
+    b.dresser.trees(saplings, gx, gz);
+    if (detailed) b.dresser.buildings(buildings, { x, z, size: LOT, inner: INNER }, gx, gz);
+  };
 
   // Street trees on the pavement and parked cars at the kerb, on all four sides.
   for (let side = 0; side < 4 && props; side++) {
@@ -166,29 +131,39 @@ function buildLot(b: Builder, x: number, z: number, gx: number, gz: number, { ci
       : side === 1 ? [x + along, z + LOT - inset]
       : side === 2 ? [x + inset, z + along]
       : [x + LOT - inset, z + along];
+    const planted = new Set<number>();
     for (let d = 20; d <= LOT - 20; d += 14) {
-      if (prop() < 0.65) b.tree(...at(d, 10.2), y, 5.5 + prop() * 3, prop());
+      const [tx, tz] = at(d, 10.2);
+      if (prop() < 0.65 && clear(tx - 1, tz - 1, tx + 1, tz + 1)) {
+        planted.add(d);
+        tree(tx, tz, y, 5.5 + prop() * 3, prop());
+      }
     }
+    if (detailed) b.dresser.pavement(side, at, y, LOT, planted, (px, pz) => clear(px - 1, pz - 1, px + 1, pz + 1), gx, gz);
+    // The planned main streets have two full lanes each way, with no room to park.
+    const [sx, sz] = at(LOT / 2, 0);
+    if (linesNear(wx - x + sx, wz - z + sz, false).some((l) => l.line.kind === 'c2' && l.dist < 2)) continue;
     for (let d = 20; d <= LOT - 20; d += 6.5) {
       if (prop() > 0.42) continue;
       const [cx, cz] = at(d, 7.7);
       const hx = side < 2 ? 2.2 : 0.9;
       const hz = side < 2 ? 0.9 : 2.2;
-      const paint = CARS[Math.floor(prop() * CARS.length)];
-      b.box(cx - hx, cz - hz, cx + hx, cz + hz, y + 0.3, y + 0.95, paint);
-      const kx = side < 2 ? 1.2 : 0.78;
-      const kz = side < 2 ? 0.78 : 1.2;
-      b.box(cx - kx, cz - kz, cx + kx, cz + kz, y + 0.95, y + 1.5, CAR_GLASS, -1, paint);
+      if (!clear(cx - hx, cz - hz, cx + hx, cz + hz)) continue;
+      // Everyone parks facing the way traffic goes on their side of the street.
+      const [tx, tz] = side === 0 ? [1, 0] : side === 1 ? [-1, 0] : side === 2 ? [0, -1] : [0, 1];
+      b.cars.push(cx, y, cz, tx, tz, prop());
     }
   }
 
   const ix = x + SETBACK;
   const iz = z + SETBACK;
   if (rnd() < 0.08) {
+    if (!clear(ix, iz, ix + INNER, iz + INNER)) return dress();
     b.box(ix, iz, ix + INNER, iz + INNER, y, y + 0.35, LAWN);
     for (let i = 0; i < 45 && props; i++) {
-      b.tree(ix + 4 + prop() * (INNER - 8), iz + 4 + prop() * (INNER - 8), y + 0.3, 6 + prop() * 6, prop());
+      tree(ix + 4 + prop() * (INNER - 8), iz + 4 + prop() * (INNER - 8), y + 0.3, 6 + prop() * 6, prop());
     }
+    dress();
     return;
   }
 
@@ -201,7 +176,7 @@ function buildLot(b: Builder, x: number, z: number, gx: number, gz: number, { ci
       const px = ix + i * size;
       const pz = iz + j * size;
       if (inside) {
-        if (props && prop() < 0.7) b.tree(px + size / 2, pz + size / 2, y, 6 + prop() * 4, prop());
+        if (props && prop() < 0.7 && clear(px, pz, px + size, pz + size)) tree(px + size / 2, pz + size / 2, y, 6 + prop() * 4, prop());
         continue;
       }
       const gap = split > 2 ? rnd() * 1.5 : 1.5 + rnd() * 3;
@@ -219,12 +194,15 @@ function buildLot(b: Builder, x: number, z: number, gx: number, gz: number, { ci
           if (i === split - 1 && j === split - 1) b.box(ix, iz, ix + INNER, iz + INNER, y, y + Math.round(total / count) * FLOOR, wall, MASONRY, ROOF, offset);
           continue;
         }
+        if (!clear(x0, z0, x1, z1)) continue;
         b.box(x0, z0, x1, z1, y, top, wall, MASONRY, ROOF, offset);
+        if (detailed) buildings.push({ x0, z0, x1, z1, y0: y, y1: top, wall, offset });
         if (hut && props) b.box(x0 + 3, z0 + 3, x0 + 7, z0 + 8, top, top + 2.8, ROOF);
         continue;
       }
 
       // Downtown: a wide podium with a tower on it, stepping in once or twice.
+      if (!clear(x0, z0, x1, z1)) continue;
       const podium = y + (2 + Math.floor(rnd() * 4)) * FLOOR;
       b.box(x0, z0, x1, z1, y, podium, wall, MASONRY, ROOF, offset);
       const glass = rnd() < style.glass;
@@ -250,10 +228,11 @@ function buildLot(b: Builder, x: number, z: number, gx: number, gz: number, { ci
       }
     }
   }
+  dress();
 }
 
 /** Streets and buildings in one terrain tile, or null if it holds none. */
-export function buildCity(level: number, ix: number, iz: number): CityData | null {
+export function buildCity(level: number, ix: number, iz: number): { mesh: MeshData; boxes: Float32Array<ArrayBuffer>; cars: Float32Array<ArrayBuffer>; street: StreetData | null } | null {
   const across = (BLOCK_SIZE / LOT) * 2 ** level;
   const detail: Detail = level === 0 ? 'full' : level <= 2 ? 'buildings' : 'massing';
   const b = new Builder();
@@ -265,18 +244,6 @@ export function buildCity(level: number, ix: number, iz: number): CityData | nul
       if (lot) buildLot(b, i * LOT, j * LOT, gx, gz, lot, detail);
     }
   }
-  if (b.count === 0) return null;
-  const index = new Uint32Array(b.index[0].length + b.index[1].length + b.index[2].length);
-  index.set(b.index[0]);
-  index.set(b.index[1], b.index[0].length);
-  index.set(b.index[2], b.index[0].length + b.index[1].length);
-  return {
-    positions: b.pos.slice(0, b.count * 3),
-    normals: b.nor.slice(0, b.count * 3),
-    uvs: b.uv.slice(0, b.count * 2),
-    colors: b.col.slice(0, b.count * 4),
-    index,
-    counts: [b.index[0].length, b.index[1].length, b.index[2].length],
-    maxY: b.maxY,
-  };
+  const mesh = b.finish();
+  return mesh && { mesh, boxes: new Float32Array([...b.boxes, ...b.dresser.boxes]), cars: new Float32Array(b.cars), street: b.dresser.finish() };
 }

@@ -1,92 +1,47 @@
 import { SEA_LEVEL, SEED } from '../config.ts';
-import type { Airport, City, P2 } from '../map/types.ts';
-import { fbm, noise, ridged, smoothstep } from './noise.ts';
-import { calmAt, lakeAt, type NearRiver, plan, plannedHeight, RIVER_REACH, riversNear, warp } from './plan.ts';
+import type { City } from '../map/types.ts';
+import { cityNear, landAt, waterAt } from './land.ts';
+import { BRIDGE, linesNear, padsNear, TUNNEL } from './lines.ts';
+import { fbm, noise, smoothstep } from './noise.ts';
+import { type NearRiver, riversNear } from './plan.ts';
 
 /** Streets are centred on multiples of this, two lots to each side of a 250 m block. */
 export const LOT = 125;
 
-const w: P2 = [0, 0];
-
-/** Metres outside an airport's rectangle; 0 or less is inside. */
-function outside(a: Airport, x: number, z: number): number {
-  // Planned headings are multiples of 45 degrees, so no trigonometry is needed.
-  const D = 0.7071067811865476;
-  const [ux, uz] = a.heading === 0 ? [0, -1] : a.heading === 90 ? [1, 0] : a.heading === 45 ? [D, -D] : [D, D];
-  const dx = x - a.at[0];
-  const dz = z - a.at[1];
-  return Math.max(Math.abs(dx * ux + dz * uz) - a.lengthM / 2, Math.abs(dx * uz - dz * ux) - a.widthM / 2);
-}
-
-function cityNear(x: number, z: number): { city: City; dist: number } | null {
-  for (const city of plan().cities) {
-    const dx = x - city.at[0];
-    const dz = z - city.at[1];
-    const d2 = dx * dx + dz * dz;
-    if (d2 < (city.radius * 1.25) ** 2) return { city, dist: Math.sqrt(d2) };
-  }
-  return null;
-}
+/** Ground sits this far under a road surface, so the two never flicker through each other. */
+const ROAD_BED = 0.25;
 
 /**
- * Ground height in metres. A pure function of position, the map plan and SEED: nothing about
- * load order, player path, detail level or worker can affect it.
+ * Ground height in metres, with cuttings and embankments for roads and railways. `spacing` is
+ * the distance between samples: coarse terrain gets wider road beds, so roads stay on top.
  */
-export function heightAt(x: number, z: number, rivers: NearRiver[] = riversNear(x, z)): number {
-  warp(x, z, w);
-  const lake = lakeAt(w[0], w[1]);
-  const base = plannedHeight(w[0], w[1]);
-  const calm = calmAt(w[0], w[1]);
-  let h = base;
-  if (base > 1 && calm > 0) {
-    const inland = smoothstep(4, 60, base) * calm;
-    h += inland * fbm(x, z, 900, 4, SEED + 40) * 14;
-    const high = smoothstep(350, 1_300, base) * calm;
-    if (high > 0) h += high * (ridged(x, z, 1_900, 6, SEED + 41) - 0.42) * 330;
+export function heightAt(x: number, z: number, rivers: NearRiver[] = riversNear(x, z), spacing = 0): number {
+  const land = landAt(x, z, rivers);
+  if (spacing > 130) return land;
+  const lines = linesNear(x, z, spacing > 16);
+  const pads = spacing > 16 ? [] : padsNear(x, z);
+  if (lines.length === 0 && pads.length === 0) return land;
+  let h = land;
+  const slack = spacing > 4 ? spacing : 0;
+  const sink = ROAD_BED + slack * 0.03;
+  const most = slack > 16 ? 200 : 75;
+  // Highest first, so where one passes over another the lower one gets the final say.
+  for (const l of lines.sort((a, b) => b.y - a.y || a.line.index - b.line.index)) {
+    if (l.fill <= 0) continue;
+    const edge = l.line.half + 1.5 + slack;
+    const slope = Math.min(most, 8 + Math.abs(h - l.y) * 1.6 + slack * 0.5);
+    h += (l.y - sink - h) * l.fill * (1 - smoothstep(edge, edge + slope, l.dist));
   }
-  h += fbm(x, z, 110, 3, SEED + 42) * 1.6 * smoothstep(1.5, 12, Math.abs(base)) * calm;
-
-  const near = cityNear(x, z);
-  if (near) {
-    const { city, dist } = near;
-    // Level the city, easing down to the planned shore where it meets the sea.
-    const flat = base + (city.level - base) * smoothstep(0.1, 0.6, base / city.level);
-    h = flat + (h - flat) * smoothstep(city.radius, city.radius * 1.25, dist);
+  for (const p of pads) {
+    const slope = Math.min(most, 8 + Math.abs(h - p.pad.y) * 1.6);
+    h += (p.pad.y - sink - h) * (1 - smoothstep(p.pad.r + 1.5, p.pad.r + 1.5 + slope, p.dist));
   }
-
-  for (const r of rivers) {
-    const bank = r.half + 8;
-    const valley = Math.min(RIVER_REACH - 20, 90 + 3 * Math.abs(h - r.level));
-    if (r.dist < bank + valley) {
-      const shaped = r.level + 1.2 + (h - r.level - 1.2) * smoothstep(bank, bank + valley, r.dist);
-      // Cut freely, but do not build banks out into lakes or the sea.
-      h = shaped < h ? shaped : h + (shaped - h) * (Number.isNaN(lake) ? smoothstep(0, 4, h) : 0);
-    }
+  // Nothing may poke up through a road or bridge deck, and nothing may dam a river.
+  for (const l of lines) {
+    if (l.kind !== TUNNEL && l.dist < l.line.half + 1.5 + slack) h = Math.min(h, l.y - (l.kind === BRIDGE ? 2 : sink));
   }
-  for (const r of rivers) {
-    if (r.dist >= r.half + 8) continue;
-    const depth = 1.5 + r.half * 0.05;
-    h = Math.min(h, r.level - depth + (depth + 1.2) * smoothstep(r.half * 0.5, r.half + 8, r.dist));
-  }
-
-  for (const a of plan().airports) {
-    if (Math.abs(x - a.at[0]) > 4_000 || Math.abs(z - a.at[1]) > 4_000) continue;
-    const d = outside(a, x, z);
-    if (d < 300) h = a.level + (h - a.level) * smoothstep(0, 300, d);
-  }
+  for (const r of rivers) if (r.dist < r.half + 8) h = Math.min(h, land);
   return h;
-}
-
-/** Height of the lake or river surface here, or NaN where there can be none. */
-export function waterAt(x: number, z: number, rivers: NearRiver[] = riversNear(x, z)): number {
-  warp(x, z, w);
-  const lake = lakeAt(w[0], w[1]);
-  if (!Number.isNaN(lake)) return lake;
-  let level = NaN;
-  for (const r of rivers) {
-    if (r.dist < r.half + 12 && !(level > r.level)) level = r.level;
-  }
-  return level;
 }
 
 /** Whatever is on top: ground, lake, river or sea. */
@@ -117,7 +72,7 @@ export function lotAt(gx: number, gz: number): Lot | null {
   let level = true;
   for (let j = 0; j <= 2 && level; j++) {
     for (let i = 0; i <= 2 && level; i++) {
-      level = Math.abs(heightAt((gx + i / 2) * LOT, (gz + j / 2) * LOT) - city.level) < 1e-6;
+      level = Math.abs(landAt((gx + i / 2) * LOT, (gz + j / 2) * LOT) - city.level) < 1e-6;
     }
   }
   const DOWNTOWN = 1_300;
@@ -142,9 +97,9 @@ type Rgb = [number, number, number];
 // Linear colours, as three.js expects for vertex colours.
 const BED: Rgb = [0.1, 0.13, 0.11];
 const SAND: Rgb = [0.52, 0.42, 0.26];
-const GRASS: Rgb = [0.1, 0.18, 0.045];
+const GRASS: Rgb = [0.185, 0.235, 0.036];
 const DRY: Rgb = [0.27, 0.23, 0.09];
-const FOREST: Rgb = [0.035, 0.085, 0.028];
+const FOREST: Rgb = [0.075, 0.125, 0.026];
 const ROCK: Rgb = [0.17, 0.155, 0.14];
 const SNOW: Rgb = [0.62, 0.66, 0.72];
 const RIVER: Rgb = [0.03, 0.09, 0.13];
@@ -160,6 +115,12 @@ function blend(out: Rgb, c: Rgb, t: number): void {
  * `spacing` is the distance between samples, for painting rivers too narrow to be modelled.
  */
 export function colorAt(x: number, z: number, h: number, up: number, water: number, rivers: NearRiver[], spacing: number, out: Rgb): void {
+  const top = Number.isNaN(water) ? 0 : water;
+  if (h < top - 14) {
+    // Deep under water nothing shows through.
+    [out[0], out[1], out[2]] = BED;
+    return;
+  }
   const patch = noise(x / 37, z / 37, SEED + 20);
   const wet = fbm(x, z, 9_000, 3, SEED + 21) + patch * 0.06;
 

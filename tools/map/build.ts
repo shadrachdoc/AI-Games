@@ -250,7 +250,7 @@ const allowed = (p: P2) => !airports.some((a) => inSite(p, a, a.lengthM + 400, a
 const motorPos = relax(motor, 14, new Map(), 900, () => false, allowed);
 const roadPos = relax(roads, 5, new Map([...motorPos].filter(([n]) => roads.has(n))), 600, (n) => isCityStreet(n) || placeNodes.has(n) || DIRS.some((d) => blocked[n + d]), allowed);
 const railPos = relax(rail, 18, new Map(), 900, (n) => cities.some((c) => centre(c.id) + N + 1 === n), allowed);
-const motorY = profile(motor, motorPos, ground, 0.045), roadY = profile(roads, roadPos, ground, 0.08), railY = profile(rail, railPos, ground, 0.02);
+const motorY = profile(motor, motorPos, ground, 0.06, 30), roadY = profile(roads, roadPos, ground, 0.09, 20), railY = profile(rail, railPos, ground, 0.035, 30);
 
 const roadList: Road[] = [], junctionNodes = new Map<number, Road[]>();
 const EDGE = { motorway: { width: 3.65, median: 4, shoulder: 3, speed: 120 }, primary: { width: 3.5, median: 0, shoulder: 1.5, speed: 90 }, secondary: { width: 3.1, median: 0, shoulder: 0.5, speed: 70 }, city: { width: 3.25, median: 2, shoulder: 0, speed: 50 } };
